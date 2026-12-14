@@ -1,0 +1,1544 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stack Overflowing (With Ghosts) — Robarts Floor 14 Survival</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Crimson+Pro:ital,wght@0,400;0,600;0,700;1,400&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            obsidian: '#07090e',
+            panel: '#0c0f17',
+            emeraldGlow: '#10b981',
+            crimsonGlow: '#ef4444',
+            amberGlow: '#f59e0b',
+            cyanGlow: '#06b6d4',
+          },
+          fontFamily: {
+            mono: ['"JetBrains Mono"', 'monospace'],
+            serif: ['"Crimson Pro"', 'Georgia', 'serif'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --bg-obsidian: #07090e;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      background-color: var(--bg-obsidian);
+      color: #e2e8f0;
+      font-family: 'JetBrains Mono', monospace;
+      overflow-x: hidden;
+      margin: 0;
+    }
+
+    /* Subtle CRT Scanlines & Edge Vignette */
+    .crt-scanlines {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 50;
+      background: linear-gradient(
+        rgba(18, 16, 16, 0) 50%,
+        rgba(0, 0, 0, 0.24) 50%
+      ), linear-gradient(
+        90deg,
+        rgba(255, 0, 0, 0.015),
+        rgba(0, 255, 0, 0.01),
+        rgba(0, 0, 255, 0.015)
+      );
+      background-size: 100% 3px, 6px 100%;
+    }
+
+    .crt-vignette {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 49;
+      background: radial-gradient(circle at center, transparent 60%, rgba(2, 4, 8, 0.82) 100%);
+    }
+
+    @keyframes subtleFlicker {
+      0%, 100% { opacity: 0.995; }
+      50% { opacity: 0.98; }
+      93% { opacity: 0.995; }
+      95% { opacity: 0.96; }
+      97% { opacity: 0.995; }
+    }
+
+    .crt-frame {
+      animation: subtleFlicker 7s infinite;
+    }
+
+    /* Interactive Choice Cards */
+    .choice-btn {
+      position: relative;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow: hidden;
+    }
+
+    .choice-btn::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 3px;
+      background-color: #06b6d4;
+      transform: scaleY(0);
+      transition: transform 0.2s ease;
+    }
+
+    .choice-btn:hover:not(:disabled)::before {
+      transform: scaleY(1);
+    }
+
+    .choice-btn:hover:not(:disabled) {
+      transform: translateX(4px);
+      background-color: rgba(6, 182, 212, 0.09);
+      border-color: rgba(6, 182, 212, 0.55);
+      box-shadow: 0 0 18px rgba(6, 182, 212, 0.14);
+    }
+
+    .choice-btn.danger-choice:hover:not(:disabled) {
+      background-color: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.65);
+      box-shadow: 0 0 18px rgba(239, 68, 68, 0.18);
+    }
+    .choice-btn.danger-choice::before {
+      background-color: #ef4444;
+    }
+
+    /* Custom Scrollbar */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #07090e;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1e293b;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #06b6d4;
+    }
+
+    /* Node Glows */
+    .glow-cyan {
+      filter: drop-shadow(0 0 9px rgba(6, 182, 212, 0.75));
+    }
+    .glow-emerald {
+      filter: drop-shadow(0 0 9px rgba(16, 185, 129, 0.75));
+    }
+    .glow-crimson {
+      filter: drop-shadow(0 0 10px rgba(239, 68, 68, 0.8));
+    }
+
+    @keyframes pulseRing {
+      0% { transform: scale(1); opacity: 0.85; }
+      75% { transform: scale(1.45); opacity: 0; }
+      100% { transform: scale(1.45); opacity: 0; }
+    }
+
+    .pulse-ring {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: pulseRing 2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+    }
+
+    @keyframes ecgDash {
+      to {
+        stroke-dashoffset: -120;
+      }
+    }
+    .ecg-line {
+      stroke-dasharray: 60 60;
+      animation: ecgDash 1.5s linear infinite;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col crt-frame selection:bg-cyan-500/30 selection:text-cyan-200">
+  <!-- CRT Screen Overlay -->
+  <div class="crt-scanlines"></div>
+  <div class="crt-vignette"></div>
+
+  <!-- Top Header Bar -->
+  <header class="sticky top-0 z-30 bg-[#090c13]/95 backdrop-blur-md border-b border-slate-800/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-lg bg-cyan-950/80 border border-cyan-500/50 flex items-center justify-center shadow-[0_0_15px_rgba(6,182,212,0.2)]">
+        <span class="text-cyan-400 font-bold text-base">👻</span>
+      </div>
+      <div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <h1 class="text-sm sm:text-base font-bold tracking-tight text-slate-100">
+            Stack Overflowing <span class="text-cyan-400">(With Ghosts)</span>
+          </h1>
+          <span class="hidden sm:inline-block text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300">
+            FLOOR 14 SURVIVAL
+          </span>
+        </div>
+        <p class="text-[11px] text-slate-400">
+          Robarts Library Floor 14 Survival Engine
+        </p>
+      </div>
+    </div>
+
+    <!-- Right Toolbar Buttons -->
+    <div class="flex items-center gap-2 sm:gap-3">
+      <!-- Fog of War Toggle -->
+      <button id="fogToggleBtn" onclick="toggleFogOfWar()"
+        class="px-3 py-1.5 rounded-lg text-xs font-medium border border-amber-500/40 bg-amber-950/25 text-amber-300 hover:bg-amber-900/35 transition flex items-center gap-1.5"
+        title="Hide unvisited rooms until you walk into them, or reveal the whole building map">
+        <span id="fogIcon">🔦</span>
+        <span id="fogLabel">Hide Unvisited Rooms: ON</span>
+      </button>
+
+      <!-- Web Audio Sound Toggle -->
+      <button id="audioToggleBtn" onclick="toggleAudio()"
+        class="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-700 bg-slate-900/90 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 transition flex items-center gap-1.5">
+        <span id="audioIcon">🔇</span>
+        <span id="audioLabel">Sound: OFF</span>
+      </button>
+
+      <!-- GitHub Pages Helper Modal -->
+      <button onclick="openDeployModal()"
+        class="px-3 py-1.5 rounded-lg text-xs font-medium border border-emerald-500/40 bg-emerald-950/25 text-emerald-300 hover:bg-emerald-900/35 transition flex items-center gap-1.5">
+        <span>🚀</span>
+        <span class="hidden md:inline">Put on GitHub</span>
+        <span class="md:hidden">GitHub</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Split-Screen Game & Map Layout -->
+  <main class="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-0 overflow-hidden">
+    
+    <!-- LEFT PANEL: Story, Vitals & Inventory (5 cols on lg) -->
+    <section class="lg:col-span-5 flex flex-col border-b lg:border-b-0 lg:border-r border-slate-800/90 bg-[#0a0d14]">
+      
+      <!-- Vitals & Inventory Strip -->
+      <div class="p-4 border-b border-slate-800/80 bg-[#080a10] grid grid-cols-2 gap-3">
+        <!-- Nerve / Calmness Meter -->
+        <div class="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800">
+          <div class="flex justify-between items-center text-[11px] mb-1.5">
+            <span class="text-slate-400 uppercase tracking-wider">Composure</span>
+            <span id="sanityValue" class="font-bold text-emerald-400">100%</span>
+          </div>
+          <div class="w-full h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+            <div id="sanityBar" class="h-full bg-emerald-500 transition-all duration-500 rounded-full" style="width: 100%"></div>
+          </div>
+        </div>
+
+        <!-- Heartbeat Pulse Monitor -->
+        <div class="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between">
+          <div>
+            <div class="text-[11px] text-slate-400 uppercase tracking-wider">Heart Rate</div>
+            <div class="flex items-baseline gap-1 mt-0.5">
+              <span id="bpmValue" class="text-base font-bold text-emerald-400">74</span>
+              <span class="text-[10px] text-slate-500">BPM</span>
+            </div>
+          </div>
+          <svg class="w-16 h-8" viewBox="0 0 80 30">
+            <polyline id="ecgPolyline" class="ecg-line" fill="none" stroke="#10b981" stroke-width="2"
+              points="0,15 15,15 20,15 24,5 29,26 34,10 38,15 55,15 60,15 64,6 69,25 74,12 80,15" />
+          </svg>
+        </div>
+
+        <!-- Backpack / Inventory Items -->
+        <div class="col-span-2 p-2.5 rounded-xl bg-slate-900/55 border border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[11px] text-slate-400 uppercase tracking-wider">Inventory:</span>
+          <div id="inventoryList" class="flex flex-wrap gap-1.5">
+            <span class="text-[11px] text-slate-500 italic">Nothing in your pockets yet</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Story Room Content -->
+      <div class="flex-1 p-5 sm:p-6 overflow-y-auto flex flex-col justify-between gap-6">
+        <div>
+          <!-- Current Room Tag -->
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div class="flex items-center gap-2">
+              <span id="currentStateBadge" class="px-2.5 py-1 rounded-md text-xs font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/40">
+                ROOM q0
+              </span>
+              <span id="stateTypeBadge" class="px-2 py-0.5 rounded text-[10px] uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700">
+                STARTING POINT
+              </span>
+            </div>
+            <span class="text-[11px] text-slate-500 font-mono">11:42 PM // AFTER HOURS</span>
+          </div>
+
+          <!-- Room Headline -->
+          <h2 id="roomTitle" class="font-serif text-2xl sm:text-3xl font-bold text-slate-100 tracking-tight mb-3">
+            14th Floor Study Carrels
+          </h2>
+
+          <!-- Story Paragraphs -->
+          <div id="storyText" class="font-serif text-lg sm:text-[19px] leading-relaxed text-slate-300 space-y-3 border-l-2 border-slate-800 pl-4">
+            <!-- Populated by JS -->
+          </div>
+
+          <!-- Outcome Summary Box (For Escapes or Dead-End Traps) -->
+          <div id="terminalBanner" class="hidden mt-5 p-4 rounded-xl border text-xs leading-relaxed">
+            <!-- Populated on end rooms -->
+          </div>
+        </div>
+
+        <!-- Player Action Buttons (Choice A / Choice B) -->
+        <div class="pt-3 border-t border-slate-800/80">
+          <div class="flex items-center justify-between mb-2.5">
+            <span class="text-[11px] uppercase tracking-wider text-slate-400">
+              What do you do next?
+            </span>
+            <span class="text-[11px] text-slate-500">Pick Choice A or B</span>
+          </div>
+
+          <div id="choicesContainer" class="space-y-2.5">
+            <!-- Choice buttons generated here -->
+          </div>
+
+          <!-- Restart / Step Counter Footer -->
+          <div class="mt-4 pt-3 border-t border-slate-800/60 flex items-center justify-between">
+            <button onclick="resetSimulation()"
+              class="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 hover:border-cyan-500/50 transition flex items-center gap-2">
+              <span>↺</span>
+              <span>Play Again / Try Another Route</span>
+            </button>
+            <span id="stepCounter" class="text-[11px] text-slate-400">Moves made: 0</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT PANEL: Live Room & Arrow Map (7 cols on lg) -->
+    <section class="lg:col-span-7 flex flex-col bg-[#07090e] relative">
+      
+      <!-- Map Key / Legend -->
+      <div class="px-4 py-2.5 border-b border-slate-800/80 bg-[#090c13] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex items-center gap-3 flex-wrap">
+          <span class="font-bold text-slate-200 uppercase tracking-wider">Live Room Map</span>
+          <span class="flex items-center gap-1.5 text-slate-400">
+            <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 inline-block shadow-[0_0_6px_#06b6d4]"></span> You Are Here
+          </span>
+          <span class="flex items-center gap-1.5 text-slate-400">
+            <span class="w-3 h-3 rounded-full border-2 border-emerald-400 inline-flex items-center justify-center"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span></span> Exit Doors (Win)
+          </span>
+          <span class="flex items-center gap-1.5 text-slate-400">
+            <span class="w-2.5 h-2.5 rounded-full bg-red-500 inline-block shadow-[0_0_6px_#ef4444]"></span> Dead-End Traps
+          </span>
+        </div>
+        <div class="text-slate-500">
+          Click any revealed room circle to inspect
+        </div>
+      </div>
+
+      <!-- Interactive SVG Room Map -->
+      <div class="relative flex-1 min-h-[380px] sm:min-h-[430px] flex items-center justify-center overflow-hidden bg-[radial-gradient(#161d2b_1px,transparent_1px)] [background-size:20px_20px]">
+        <svg id="dfaSvg" class="w-full h-full max-h-[520px] select-none" viewBox="0 0 860 480" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <marker id="arrow-default" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#475569" />
+            </marker>
+            <marker id="arrow-active" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#06b6d4" />
+            </marker>
+            <marker id="arrow-escape" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#10b981" />
+            </marker>
+            <marker id="arrow-danger" viewBox="0 0 10 10" refX="26" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#ef4444" />
+            </marker>
+            <marker id="arrow-loop-danger" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#ef4444" />
+            </marker>
+            <marker id="arrow-loop-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto">
+              <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#10b981" />
+            </marker>
+          </defs>
+
+          <g id="edgesLayer"></g>
+          <g id="pulseLayer"></g>
+          <g id="nodesLayer"></g>
+        </svg>
+
+        <!-- Room Inspector Popup -->
+        <div id="nodeInspector" class="hidden absolute top-3 right-3 max-w-xs p-3.5 rounded-xl bg-[#0c101a]/95 border border-slate-700 shadow-2xl text-xs backdrop-blur-md">
+          <div class="flex items-center justify-between mb-1">
+            <span id="inspectorTitle" class="font-bold text-cyan-400">q0</span>
+            <button onclick="closeInspector()" class="text-slate-500 hover:text-slate-300 px-1">✕</button>
+          </div>
+          <p id="inspectorDesc" class="text-slate-300 text-[11px] mb-2 leading-relaxed"></p>
+          <div id="inspectorTransitions" class="space-y-1 text-[11px] font-mono text-slate-400 border-t border-slate-800 pt-1.5"></div>
+        </div>
+      </div>
+
+      <!-- Bottom Breadcrumb Trail & Next-Move Preview -->
+      <div class="border-t border-slate-800/90 bg-[#090c13] p-4 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+        
+        <!-- Breadcrumb Trail & Button Sequence -->
+        <div class="md:col-span-7 flex flex-col justify-between gap-2.5 p-3 rounded-xl bg-slate-950/90 border border-slate-800/90">
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <span class="text-[10px] uppercase tracking-wider text-cyan-400 font-bold">
+                Your Breadcrumb Trail
+              </span>
+              <span id="acceptStatusBadge" class="text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800">
+                STILL INSIDE LIBRARY
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-400">
+              Every choice moves you along a one-way arrow on the map. Reach either <span class="text-emerald-400 font-semibold">Exit Door (q8 or q9)</span> to escape!
+            </p>
+          </div>
+
+          <!-- Visual Breadcrumb Pills -->
+          <div class="pt-2 border-t border-slate-800/80">
+            <div class="text-[10px] uppercase tracking-wider text-slate-500 mb-1.5">
+              Path Taken So Far:
+            </div>
+            <div id="inputTape" class="flex items-center gap-1.5 overflow-x-auto pb-1 min-h-[28px]">
+              <span class="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-bold text-[11px]">
+                Study Carrels (Start)
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Current Room Exits Summary -->
+        <div class="md:col-span-5 p-3 rounded-xl bg-slate-950/90 border border-slate-800/90 flex flex-col">
+          <div class="text-[10px] uppercase tracking-wider text-amber-400 font-bold mb-1.5 flex items-center justify-between">
+            <span>Arrows From Current Room</span>
+            <span id="deltaCurrentState" class="text-slate-400">q0</span>
+          </div>
+          <div id="deltaTableContainer" class="flex-1 overflow-y-auto max-h-[115px] space-y-1.5 text-[11px]">
+            <!-- Populated dynamically -->
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Put on GitHub Helper Modal -->
+  <div id="deployModal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-[#0d1018] border border-slate-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl relative">
+      <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+        <div class="flex items-center gap-2">
+          <span class="text-lg">🚀</span>
+          <h3 class="font-bold text-slate-100 text-sm uppercase tracking-wider">Put This Game on GitHub Pages</h3>
+        </div>
+        <button onclick="closeDeployModal()" class="text-slate-400 hover:text-white text-sm px-2 py-1 rounded">✕</button>
+      </div>
+
+      <div class="mt-4 space-y-3 text-xs text-slate-300 leading-relaxed">
+        <p>
+          Everything is packed into this single <code class="text-cyan-400 bg-slate-900 px-1.5 py-0.5 rounded">index.html</code> file. Here is the fastest way to host it live:
+        </p>
+        <ol class="list-decimal list-inside space-y-2 text-slate-400">
+          <li>Create a new <strong>Public</strong> repository on GitHub named <code class="text-slate-200">stack-overflowing-with-ghosts</code>.</li>
+          <li>Click <strong>Add file → Upload files</strong> and drop your <code class="text-emerald-400">index.html</code> file in, then click <strong>Commit changes</strong>.</li>
+          <li>Open <strong>Settings → Pages</strong>, pick <code class="text-emerald-400">main</code> branch + <code class="text-emerald-400">/ (root)</code>, and hit <strong>Save</strong>.</li>
+        </ol>
+
+        <div class="relative bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-[11px] text-emerald-300">
+          <pre id="gitSnippet" class="overflow-x-auto">git init
+git add index.html
+git commit -m "Launch Stack Overflowing (With Ghosts)"
+git branch -M main
+git remote add origin https://github.com/YOUR_USERNAME/stack-overflowing-with-ghosts.git
+git push -u origin main</pre>
+          <button onclick="copyGitSnippet()" id="copyBtn"
+            class="absolute top-2.5 right-2.5 px-2.5 py-1 rounded bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white text-[10px] transition">
+            Copy
+          </button>
+        </div>
+      </div>
+
+      <div class="mt-5 pt-3 border-t border-slate-800 flex justify-end">
+        <button onclick="closeDeployModal()"
+          class="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition">
+          Back to Game
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Message -->
+  <div id="toastBox" class="hidden fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-900 border border-cyan-500/50 text-cyan-200 text-xs shadow-xl">
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. WEB AUDIO SYNTHESIZER (Zero External Sound Files Needed)
+    // =========================================================================
+    class HorrorSynthEngine {
+      constructor() {
+        this.ctx = null;
+        this.muted = true;
+        this.droneOsc1 = null;
+        this.droneOsc2 = null;
+        this.droneGain = null;
+      }
+
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          this.ctx = new AudioContext();
+        }
+        if (this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      toggleMute() {
+        this.muted = !this.muted;
+        if (!this.muted) {
+          this.init();
+          this.startAmbientDrone();
+          this.playClick(520);
+        } else {
+          this.stopAmbientDrone();
+        }
+        return this.muted;
+      }
+
+      startAmbientDrone() {
+        if (this.muted || !this.ctx || this.droneOsc1) return;
+        try {
+          const now = this.ctx.currentTime;
+          this.droneGain = this.ctx.createGain();
+          this.droneGain.gain.setValueAtTime(0.001, now);
+          this.droneGain.gain.exponentialRampToValueAtTime(0.04, now + 2.0);
+
+          this.droneOsc1 = this.ctx.createOscillator();
+          this.droneOsc1.type = 'sawtooth';
+          this.droneOsc1.frequency.setValueAtTime(55, now);
+
+          this.droneOsc2 = this.ctx.createOscillator();
+          this.droneOsc2.type = 'triangle';
+          this.droneOsc2.frequency.setValueAtTime(82.41, now);
+
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'lowpass';
+          filter.frequency.setValueAtTime(155, now);
+
+          this.droneOsc1.connect(filter);
+          this.droneOsc2.connect(filter);
+          filter.connect(this.droneGain);
+          this.droneGain.connect(this.ctx.destination);
+
+          this.droneOsc1.start();
+          this.droneOsc2.start();
+        } catch (e) {
+          console.warn('Audio error:', e);
+        }
+      }
+
+      stopAmbientDrone() {
+        if (this.droneOsc1) {
+          try {
+            this.droneOsc1.stop();
+            this.droneOsc2.stop();
+            this.droneOsc1.disconnect();
+            this.droneOsc2.disconnect();
+          } catch (e) {}
+          this.droneOsc1 = null;
+          this.droneOsc2 = null;
+        }
+      }
+
+      playClick(freq = 390) {
+        if (this.muted || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(95, now + 0.06);
+
+        gain.gain.setValueAtTime(0.07, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.07);
+      }
+
+      playTensionChime(composure) {
+        if (this.muted || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        const baseFreq = composure < 50 ? 640 : 440;
+        osc.frequency.setValueAtTime(baseFreq, now);
+        osc.frequency.linearRampToValueAtTime(baseFreq * 1.15, now + 0.35);
+
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.42);
+      }
+
+      playTrapStatic() {
+        if (this.muted || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const bufferSize = this.ctx.sampleRate * 0.55;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.4));
+        }
+
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1050, now);
+
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+
+        noise.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        noise.start(now);
+      }
+
+      playAcceptChord() {
+        if (this.muted || !this.ctx) return;
+        const now = this.ctx.currentTime;
+        const freqs = [261.63, 329.63, 392.00, 493.88, 587.33];
+        freqs.forEach((f, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, now + idx * 0.04);
+
+          gain.gain.setValueAtTime(0.001, now + idx * 0.04);
+          gain.gain.linearRampToValueAtTime(0.05, now + idx * 0.04 + 0.12);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + 1.8);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now + idx * 0.04);
+          osc.stop(now + 1.85);
+        });
+      }
+    }
+
+    const synth = new HorrorSynthEngine();
+
+    // =========================================================================
+    // 2. GROUNDED, LOGICAL 10-ROOM ROBARTS LIBRARY STORY GRAPH
+    // =========================================================================
+    const STORY_ROOMS = {
+      q0: {
+        id: 'q0',
+        label: 'q0',
+        shortName: 'Study Carrels',
+        title: '14th Floor Study Carrels',
+        type: 'start',
+        x: 90,
+        y: 240,
+        composureDelta: 0,
+        itemsGrant: [],
+        text: [
+          'You jolt awake at a wooden study carrel on Floor 14 of Robarts Library. Your laptop screen glows 11:42 PM—the 11:00 PM closing sweep already happened, the main ceiling lights are dead, and the elevators are locked out for the night.',
+          'Only red emergency exit signs light the aisles. Two aisles over, something heavy drags across the carpet, followed by the slow, rhythmic thump of footsteps.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Slip quietly along the wall to the Floor 14 Security Desk',
+            target: 'q1',
+            curveOffset: -25
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Sprint straight down the dark main corridor toward the stairs',
+            target: 'q2',
+            curveOffset: 25
+          }
+        ]
+      },
+      q1: {
+        id: 'q1',
+        label: 'q1',
+        shortName: 'Security Desk',
+        title: 'Floor 14 Security Desk',
+        type: 'normal',
+        x: 255,
+        y: 125,
+        composureDelta: -5,
+        itemsGrant: ['Brass Master Key', 'Weak Flashlight'],
+        text: [
+          'You crouch behind the abandoned guard station. Sitting beside a cold mug of coffee is a heavy <span class="text-amber-300 font-semibold">Brass Master Key</span> tagged <em>"FIRE EXIT"</em> and a <span class="text-amber-300 font-semibold">Weak Flashlight</span> with flickering batteries.',
+          'A spiral-bound security logbook lies open under the desk lamp, while the East Fire Stairwell door is visible just thirty feet down the hall.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Grab the Brass Master Key + Flashlight and head to the East Fire Stairwell',
+            target: 'q3',
+            curveOffset: -20
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Quickly read the security logbook on the desk before moving',
+            target: 'q4',
+            curveOffset: 15
+          }
+        ]
+      },
+      q2: {
+        id: 'q2',
+        label: 'q2',
+        shortName: 'Dark Corridor',
+        title: 'Dark Main Corridor (No Flashlight)',
+        type: 'normal',
+        x: 255,
+        y: 355,
+        composureDelta: -25,
+        itemsGrant: [],
+        text: [
+          'Running blind in the pitch-black stacks without a flashlight, your hip clips a metal book cart. Hardcovers crash onto the floor like gunshots.',
+          'At the far end of the aisle, the dragging footsteps abruptly stop—and then start sprinting straight toward the noise. You have two seconds to duck out of sight.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Duck into the unlit Microfilm Archive Room',
+            target: 'q5',
+            curveOffset: -15
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Squeeze into a narrow Maintenance Closet and pull the door shut',
+            target: 'q6',
+            danger: true,
+            curveOffset: 25
+          }
+        ]
+      },
+      q3: {
+        id: 'q3',
+        label: 'q3',
+        shortName: 'Fire Stairwell',
+        title: 'East Fire Stairwell Door',
+        type: 'normal',
+        x: 455,
+        y: 95,
+        composureDelta: -10,
+        itemsGrant: [],
+        text: [
+          'You reach the heavy steel fire door just as a tall shadow rounds the far bookshelves. You jam the <span class="text-amber-300 font-semibold">Brass Master Key</span> into the deadbolt—it turns with a crisp, solid click!',
+          'You slip inside and ease the steel door shut. Fourteen flights of concrete stairs drop into darkness below you.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Hurry quietly down the concrete stairs to the Ground Floor Lobby',
+            target: 'q8',
+            curveOffset: -20
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Shine your Weak Flashlight down the stairwell first to check below',
+            target: 'q9',
+            curveOffset: 20
+          }
+        ]
+      },
+      q4: {
+        id: 'q4',
+        label: 'q4',
+        shortName: 'Logbook & Code',
+        title: 'Security Logbook & Override Code',
+        type: 'normal',
+        x: 455,
+        y: 240,
+        composureDelta: -10,
+        itemsGrant: ['Brass Master Key', 'Keypad Code 4815'],
+        text: [
+          'You pocket the <span class="text-amber-300 font-semibold">Brass Master Key</span> and skim the guard’s clipboard: <em>"NIGHT SHIFT NOTE — Basement Loading Dock keypad override changed to <span class="text-cyan-300 font-bold">4815</span>."</em>',
+          'A cold draft hits your neck as footsteps echo right around the corner of the desk!'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Bolt to the East Fire Stairwell using the Brass Master Key',
+            target: 'q3',
+            curveOffset: -18
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Take the freight service stairs down to the Basement Loading Dock',
+            target: 'q9',
+            curveOffset: -12
+          }
+        ]
+      },
+      q5: {
+        id: 'q5',
+        label: 'q5',
+        shortName: 'Microfilm Room',
+        title: 'Pitch-Black Microfilm Room',
+        type: 'normal',
+        x: 455,
+        y: 385,
+        composureDelta: -20,
+        itemsGrant: [],
+        text: [
+          'You press your back against a cold steel filing cabinet and hold your breath. Something tall scrapes its fingernails along the frosted glass outside before moving down the hall.',
+          'Feeling along the back wall in the dark, your hands find two exits: a low metal air-duct hatch at floor level, and a heavy wooden door with a push bar.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Crawl through the low air-duct hatch toward the Security Desk',
+            target: 'q1',
+            curveOffset: 18
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Push through the heavy wooden door into the dark stairwell',
+            target: 'q7',
+            danger: true,
+            curveOffset: 20
+          }
+        ]
+      },
+      q6: {
+        id: 'q6',
+        label: 'q6',
+        shortName: 'Jammed Closet',
+        title: 'DEAD-END TRAP: Jammed Maintenance Closet',
+        type: 'trap',
+        x: 665,
+        y: 120,
+        composureDelta: -100,
+        itemsGrant: [],
+        flavorText: 'DEAD-END TRAP REACHED: The closet door self-locked from the outside, there is no second exit, and the air vents are welded shut. Every action you take leaves you stuck in this room.',
+        text: [
+          'The moment the door clicks shut, you realize there is no inside handle—it’s a custodial supply closet that automatically deadbolts from the hallway.',
+          'You are wedged between mops and bleach buckets in a 4-by-4 concrete box. Seconds later, slow, deliberate scratching begins right on the other side of the wood.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Bang your shoulder against the locked steel door',
+            target: 'q6',
+            danger: true,
+            selfLoop: true
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Sit in the dark and hope the scratching stops',
+            target: 'q6',
+            danger: true,
+            selfLoop: true
+          }
+        ]
+      },
+      q7: {
+        id: 'q7',
+        label: 'q7',
+        shortName: 'Locked Boiler Room',
+        title: 'DEAD-END TRAP: Sub-Basement Boiler Room',
+        type: 'trap',
+        x: 665,
+        y: 375,
+        composureDelta: -100,
+        itemsGrant: [],
+        flavorText: 'DEAD-END TRAP REACHED: The door requires a staff swipe card to open from the inside, and the floor is flooded. No button you press can get you out of this room.',
+        text: [
+          'The wooden door swings open onto steep iron steps—and latches shut behind you. You are trapped in the flooded sub-basement boiler room, and the exit latch requires a staff swipe card you don’t have.',
+          'The single red emergency bulb overhead pops and dies just as heavy footsteps start climbing down the iron ladder behind you.'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Try forcing the swipe-card door latch with your bare hands',
+            target: 'q7',
+            danger: true,
+            selfLoop: true
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Wade behind the freezing iron boiler pipes in pitch darkness',
+            target: 'q7',
+            danger: true,
+            selfLoop: true
+          }
+        ]
+      },
+      q8: {
+        id: 'q8',
+        label: 'q8',
+        shortName: 'St. George Exit',
+        title: 'ESCAPED: Ground Floor St. George Street Exit',
+        type: 'accept',
+        x: 775,
+        y: 215,
+        composureDelta: 30,
+        itemsGrant: [],
+        flavorText: 'YOU ESCAPED ALIVE! Using the Brass Master Key to unlock the East Fire Stairwell gave you a clean path straight down to the St. George Street exit.',
+        text: [
+          'You take the concrete stairs two at a time down to the Ground Floor lobby and slam your palm against the emergency crash-bar.',
+          'The alarm wails behind you as you burst out onto St. George Street into the crisp Toronto night air—free, safe, and wide awake!'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Catch your breath on the sidewalk (Stay Safe Outside)',
+            target: 'q8',
+            selfLoop: true
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Start a fresh run from Floor 14 to test another route',
+            target: 'q0',
+            curveOffset: 165
+          }
+        ]
+      },
+      q9: {
+        id: 'q9',
+        label: 'q9',
+        shortName: 'Loading Dock Exit',
+        title: 'ESCAPED: Huron Street Loading Dock Gate',
+        type: 'accept',
+        x: 775,
+        y: 300,
+        composureDelta: 35,
+        itemsGrant: [],
+        flavorText: 'YOU ESCAPED ALIVE! Smart thinking—either spotting the shadow on Floor 9 with your flashlight or using override code 4815 got you safely out the Loading Dock!',
+        text: [
+          'Your beam catches a pale figure waiting on the Floor 9 landing, so you slip through the side service stairs down to the Basement Loading Dock—punching <span class="text-cyan-300 font-bold">4815</span> into the keypad.',
+          'The heavy steel roll-up gate rattles open onto Huron Street right as a U of T Campus Safety cruiser pulls up with headlights blazing!'
+        ],
+        transitions: [
+          {
+            symbol: 'A',
+            actionLabel: 'Wave down the Campus Safety cruiser (Stay Safe Outside)',
+            target: 'q9',
+            selfLoop: true
+          },
+          {
+            symbol: 'B',
+            actionLabel: 'Start a fresh run from Floor 14 to test another route',
+            target: 'q0',
+            curveOffset: 195
+          }
+        ]
+      }
+    };
+
+    // =========================================================================
+    // 3. GAME STATE
+    // =========================================================================
+    let gameState = {
+      currentRoom: 'q0',
+      visitedRooms: new Set(['q0']),
+      visitedArrows: new Set(),
+      breadcrumbs: [], // Array of { choice, fromId, fromName, toId, toName }
+      composure: 100,
+      inventory: [],
+      fogOfWar: true
+    };
+
+    // =========================================================================
+    // 4. RENDER STORY, VITALS, BREADCRUMBS & MAP
+    // =========================================================================
+    function renderAll() {
+      const room = STORY_ROOMS[gameState.currentRoom];
+
+      // Vitals & Heartbeat
+      const composureEl = document.getElementById('sanityValue');
+      const composureBar = document.getElementById('sanityBar');
+      const bpmEl = document.getElementById('bpmValue');
+      const ecgLine = document.getElementById('ecgPolyline');
+
+      composureEl.textContent = `${gameState.composure}%`;
+      composureBar.style.width = `${gameState.composure}%`;
+
+      let bpm = Math.round(74 + (100 - gameState.composure) * 0.9);
+      if (room.type === 'trap') bpm = 166;
+      if (room.type === 'accept') bpm = 68;
+      bpmEl.textContent = bpm;
+
+      if (room.type === 'trap' || gameState.composure <= 35) {
+        composureEl.className = 'font-bold text-red-400';
+        composureBar.className = 'h-full bg-red-500 transition-all duration-500 rounded-full';
+        bpmEl.className = 'text-base font-bold text-red-400';
+        ecgLine.setAttribute('stroke', '#ef4444');
+      } else if (gameState.composure <= 70) {
+        composureEl.className = 'font-bold text-amber-400';
+        composureBar.className = 'h-full bg-amber-500 transition-all duration-500 rounded-full';
+        bpmEl.className = 'text-base font-bold text-amber-400';
+        ecgLine.setAttribute('stroke', '#f59e0b');
+      } else {
+        composureEl.className = 'font-bold text-emerald-400';
+        composureBar.className = 'h-full bg-emerald-500 transition-all duration-500 rounded-full';
+        bpmEl.className = 'text-base font-bold text-emerald-400';
+        ecgLine.setAttribute('stroke', '#10b981');
+      }
+
+      // Inventory Items
+      const invContainer = document.getElementById('inventoryList');
+      if (gameState.inventory.length === 0) {
+        invContainer.innerHTML = `<span class="text-[11px] text-slate-500 italic">Nothing in your pockets yet</span>`;
+      } else {
+        invContainer.innerHTML = gameState.inventory.map(item => `
+          <span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/40">
+            🔑 ${item}
+          </span>
+        `).join('');
+      }
+
+      // Room Badges & Headline
+      const roomBadge = document.getElementById('currentStateBadge');
+      const typeBadge = document.getElementById('stateTypeBadge');
+      const statusBadge = document.getElementById('acceptStatusBadge');
+
+      roomBadge.textContent = `ROOM ${room.label}`;
+      document.getElementById('roomTitle').textContent = room.title;
+
+      if (room.type === 'accept') {
+        roomBadge.className = 'px-2.5 py-1 rounded-md text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400 shadow-[0_0_12px_rgba(16,185,129,0.3)]';
+        typeBadge.textContent = 'EXIT DOOR (ESCAPED!)';
+        typeBadge.className = 'px-2 py-0.5 rounded text-[10px] uppercase tracking-wider bg-emerald-950 text-emerald-300 border border-emerald-500/50';
+        statusBadge.textContent = 'ESCAPED SAFELY!';
+        statusBadge.className = 'text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-500/50 font-bold';
+      } else if (room.type === 'trap') {
+        roomBadge.className = 'px-2.5 py-1 rounded-md text-xs font-bold bg-red-500/20 text-red-300 border border-red-500 shadow-[0_0_12px_rgba(239,68,68,0.35)]';
+        typeBadge.textContent = 'DEAD-END TRAP';
+        typeBadge.className = 'px-2 py-0.5 rounded text-[10px] uppercase tracking-wider bg-red-950 text-red-300 border border-red-500/50';
+        statusBadge.textContent = 'TRAPPED IN DEAD END';
+        statusBadge.className = 'text-[10px] px-2 py-0.5 rounded bg-red-950 text-red-300 border border-red-500/50 font-bold';
+      } else {
+        roomBadge.className = 'px-2.5 py-1 rounded-md text-xs font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/40';
+        typeBadge.textContent = room.id === 'q0' ? 'STARTING ROOM' : 'LIBRARY ROOM';
+        typeBadge.className = 'px-2 py-0.5 rounded text-[10px] uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700';
+        statusBadge.textContent = 'STILL INSIDE LIBRARY';
+        statusBadge.className = 'text-[10px] px-2 py-0.5 rounded bg-slate-900 text-slate-400 border border-slate-800';
+      }
+
+      // Narrative Paragraphs
+      const storyContainer = document.getElementById('storyText');
+      storyContainer.innerHTML = room.text.map(p => `<p>${p}</p>`).join('');
+
+      // Outcome Banner
+      const banner = document.getElementById('terminalBanner');
+      if (room.flavorText) {
+        banner.classList.remove('hidden');
+        if (room.type === 'accept') {
+          banner.className = 'mt-5 p-4 rounded-xl border border-emerald-500/50 bg-emerald-950/30 text-emerald-200 text-xs leading-relaxed shadow-[0_0_20px_rgba(16,185,129,0.12)]';
+          banner.innerHTML = `<div class="font-bold text-emerald-400 uppercase tracking-wider mb-1">✓ SURVIVAL COMPLETE (${gameState.breadcrumbs.length} MOVES)</div>${room.flavorText}`;
+        } else {
+          banner.className = 'mt-5 p-4 rounded-xl border border-red-500/50 bg-red-950/35 text-red-200 text-xs leading-relaxed shadow-[0_0_20px_rgba(239,68,68,0.15)]';
+          banner.innerHTML = `<div class="font-bold text-red-400 uppercase tracking-wider mb-1">☠ NO WAY OUT — DEAD END</div>${room.flavorText}`;
+        }
+      } else {
+        banner.classList.add('hidden');
+      }
+
+      // Choice A / Choice B Buttons
+      const choicesContainer = document.getElementById('choicesContainer');
+      choicesContainer.innerHTML = room.transitions.map(t => {
+        const isDanger = t.danger;
+        const targetRoom = STORY_ROOMS[t.target];
+        return `
+          <button onclick="makeChoice('${t.symbol}')"
+            class="choice-btn ${isDanger ? 'danger-choice' : ''} w-full text-left p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between gap-3 group">
+            <div class="flex items-center gap-3">
+              <span class="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                isDanger
+                  ? 'bg-red-500/15 text-red-400 border border-red-500/40'
+                  : 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/40'
+              }">
+                ${t.symbol}
+              </span>
+              <span class="text-xs sm:text-[13px] text-slate-200 group-hover:text-white leading-snug">
+                ${t.actionLabel}
+              </span>
+            </div>
+            <span class="text-[11px] font-mono shrink-0 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 ${
+              isDanger ? 'text-red-400' : 'text-cyan-300'
+            }">
+              → ${targetRoom.shortName}
+            </span>
+          </button>
+        `;
+      }).join('');
+
+      document.getElementById('stepCounter').textContent = `Moves made: ${gameState.breadcrumbs.length}`;
+      renderBreadcrumbs();
+      renderNextArrowsTable();
+      renderRoomMap();
+    }
+
+    function renderBreadcrumbs() {
+      const tape = document.getElementById('inputTape');
+      let html = `
+        <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-[11px] shrink-0">
+          Start
+        </span>
+      `;
+      gameState.breadcrumbs.forEach(step => {
+        html += `
+          <span class="text-slate-600 text-[10px] shrink-0">→</span>
+          <span class="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-[11px] shrink-0" title="Pressed ${step.choice}">
+            <strong class="text-amber-300">[${step.choice}]</strong> ${step.toName}
+          </span>
+        `;
+      });
+      tape.innerHTML = html;
+      tape.scrollLeft = tape.scrollWidth;
+    }
+
+    function renderNextArrowsTable() {
+      const room = STORY_ROOMS[gameState.currentRoom];
+      document.getElementById('deltaCurrentState').textContent = `${room.shortName} (${room.label})`;
+      const container = document.getElementById('deltaTableContainer');
+
+      container.innerHTML = room.transitions.map(t => {
+        const targetRoom = STORY_ROOMS[t.target];
+        const isTrap = targetRoom.type === 'trap';
+        const isEscape = targetRoom.type === 'accept';
+        return `
+          <div class="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-900/90 border ${
+            isTrap ? 'border-red-500/30' : isEscape ? 'border-emerald-500/30' : 'border-slate-800'
+          }">
+            <span class="text-slate-300">
+              Choice <span class="text-amber-300 font-bold">${t.symbol}</span>
+            </span>
+            <span class="font-bold ${
+              isTrap ? 'text-red-400' : isEscape ? 'text-emerald-400' : 'text-cyan-300'
+            }">
+              → ${targetRoom.shortName} (${targetRoom.label})
+            </span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // =========================================================================
+    // 5. HANDLE PLAYER CHOICE & ANIMATE MAP ARROW
+    // =========================================================================
+    function makeChoice(symbol) {
+      const currentRoomObj = STORY_ROOMS[gameState.currentRoom];
+      const transition = currentRoomObj.transitions.find(t => t.symbol === symbol);
+      if (!transition) return;
+
+      const fromId = currentRoomObj.id;
+      const toId = transition.target;
+      const nextRoomObj = STORY_ROOMS[toId];
+
+      gameState.breadcrumbs.push({
+        choice: symbol,
+        fromId,
+        fromName: currentRoomObj.shortName,
+        toId,
+        toName: nextRoomObj.shortName
+      });
+
+      gameState.visitedRooms.add(toId);
+      gameState.visitedArrows.add(`${fromId}->${toId}:${symbol}`);
+      gameState.currentRoom = toId;
+
+      if (nextRoomObj.type === 'trap') {
+        gameState.composure = 0;
+      } else {
+        gameState.composure = Math.max(10, Math.min(100, gameState.composure + nextRoomObj.composureDelta));
+      }
+
+      if (nextRoomObj.itemsGrant && nextRoomObj.itemsGrant.length > 0) {
+        nextRoomObj.itemsGrant.forEach(item => {
+          if (!gameState.inventory.includes(item)) {
+            gameState.inventory.push(item);
+            showToast(`Picked up: ${item}`);
+          }
+        });
+      }
+
+      synth.playClick(430);
+      if (nextRoomObj.type === 'trap') {
+        synth.playTrapStatic();
+      } else if (nextRoomObj.type === 'accept') {
+        synth.playAcceptChord();
+      } else if (nextRoomObj.composureDelta < 0) {
+        synth.playTensionChime(gameState.composure);
+      }
+
+      renderAll();
+      animateArrowPulse(fromId, toId, transition);
+    }
+
+    function resetSimulation() {
+      gameState.currentRoom = 'q0';
+      gameState.visitedRooms = new Set(['q0']);
+      gameState.visitedArrows = new Set();
+      gameState.breadcrumbs = [];
+      gameState.composure = 100;
+      gameState.inventory = [];
+      closeInspector();
+      synth.playClick(300);
+      renderAll();
+      showToast('Back at the 14th Floor Study Carrels — try a new path!');
+    }
+
+    // =========================================================================
+    // 6. SVG ROOM & ARROW MAP RENDERER
+    // =========================================================================
+    function computeEdgeGeometry(fromRoom, toRoom, transition) {
+      if (transition.selfLoop) {
+        const isBottom = fromRoom.id === 'q7' || fromRoom.id === 'q9';
+        const dir = isBottom ? 1 : -1;
+        const x = fromRoom.x;
+        const y = fromRoom.y;
+        const r = 24;
+        const startX = x - 12;
+        const startY = y + dir * (r - 2);
+        const endX = x + 12;
+        const endY = y + dir * (r - 2);
+        const c1x = x - 34;
+        const c1y = y + dir * 68;
+        const c2x = x + 34;
+        const c2y = y + dir * 68;
+        return {
+          path: `M ${startX} ${startY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${endX} ${endY}`,
+          labelX: x,
+          labelY: y + dir * 64,
+          isSelfLoop: true
+        };
+      }
+
+      const dx = toRoom.x - fromRoom.x;
+      const dy = toRoom.y - fromRoom.y;
+      const mx = (fromRoom.x + toRoom.x) / 2;
+      const my = (fromRoom.y + toRoom.y) / 2;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const offset = transition.curveOffset || 0;
+
+      const cx = mx + nx * offset;
+      const cy = my + ny * offset;
+
+      const labelX = 0.25 * fromRoom.x + 0.5 * cx + 0.25 * toRoom.x;
+      const labelY = 0.25 * fromRoom.y + 0.5 * cy + 0.25 * toRoom.y;
+
+      return {
+        path: `M ${fromRoom.x} ${fromRoom.y} Q ${cx} ${cy} ${toRoom.x} ${toRoom.y}`,
+        labelX,
+        labelY,
+        isSelfLoop: false
+      };
+    }
+
+    function renderRoomMap() {
+      const edgesLayer = document.getElementById('edgesLayer');
+      const nodesLayer = document.getElementById('nodesLayer');
+      edgesLayer.innerHTML = '';
+      nodesLayer.innerHTML = '';
+
+      const roomKeys = Object.keys(STORY_ROOMS);
+
+      // Start Arrow pointing into q0
+      const q0 = STORY_ROOMS.q0;
+      edgesLayer.innerHTML += `
+        <line x1="${q0.x - 62}" y1="${q0.y}" x2="${q0.x - 28}" y2="${q0.y}"
+          stroke="#06b6d4" stroke-width="2" marker-end="url(#arrow-active)" />
+        <text x="${q0.x - 68}" y="${q0.y - 8}" fill="#06b6d4" font-size="10" font-weight="bold">START</text>
+      `;
+
+      // Draw Arrows
+      roomKeys.forEach(rKey => {
+        const fromRoom = STORY_ROOMS[rKey];
+        const fromVisible = !gameState.fogOfWar || gameState.visitedRooms.has(rKey);
+        if (!fromVisible) return;
+
+        fromRoom.transitions.forEach(t => {
+          const toRoom = STORY_ROOMS[t.target];
+          const toVisible = !gameState.fogOfWar || gameState.visitedRooms.has(t.target);
+          const arrowKey = `${fromRoom.id}->${toRoom.id}:${t.symbol}`;
+          const isTraversed = gameState.visitedArrows.has(arrowKey);
+          const isCurrentOutgoing = gameState.currentRoom === fromRoom.id;
+
+          const geom = computeEdgeGeometry(fromRoom, toRoom, t);
+
+          let strokeColor = '#334155';
+          let marker = 'url(#arrow-default)';
+          let strokeWidth = '1.6';
+          let dashArray = '';
+
+          if (!toVisible && gameState.fogOfWar) {
+            strokeColor = '#1e293b';
+            dashArray = '4 4';
+          } else if (t.danger || toRoom.type === 'trap') {
+            strokeColor = isTraversed || isCurrentOutgoing ? '#ef4444' : '#7f1d1d';
+            marker = geom.isSelfLoop ? 'url(#arrow-loop-danger)' : 'url(#arrow-danger)';
+            strokeWidth = isTraversed ? '2.2' : '1.6';
+          } else if (toRoom.type === 'accept') {
+            strokeColor = isTraversed || isCurrentOutgoing ? '#10b981' : '#065f46';
+            marker = geom.isSelfLoop ? 'url(#arrow-loop-emerald)' : 'url(#arrow-escape)';
+            strokeWidth = isTraversed ? '2.2' : '1.6';
+          } else if (isTraversed || isCurrentOutgoing) {
+            strokeColor = '#06b6d4';
+            marker = 'url(#arrow-active)';
+            strokeWidth = '2';
+          }
+
+          const pathId = `edge-${fromRoom.id}-${toRoom.id}-${t.symbol}`;
+          edgesLayer.innerHTML += `
+            <path id="${pathId}" d="${geom.path}" fill="none"
+              stroke="${strokeColor}" stroke-width="${strokeWidth}"
+              ${dashArray ? `stroke-dasharray="${dashArray}"` : ''}
+              marker-end="${marker}"
+              class="transition-colors duration-300" />
+            <g transform="translate(${geom.labelX}, ${geom.labelY})">
+              <rect x="-10" y="-9" width="20" height="16" rx="4" fill="#07090e" stroke="${strokeColor}" stroke-width="1" />
+              <text x="0" y="3" text-anchor="middle" fill="${isCurrentOutgoing ? '#fbbf24' : '#94a3b8'}" font-size="10" font-weight="bold">
+                ${t.symbol}
+              </text>
+            </g>
+          `;
+        });
+      });
+
+      // Draw Room Circles
+      roomKeys.forEach(rKey => {
+        const rm = STORY_ROOMS[rKey];
+        const isVisited = gameState.visitedRooms.has(rKey);
+        const isCurrent = gameState.currentRoom === rKey;
+        const isHiddenFog = gameState.fogOfWar && !isVisited;
+
+        if (isHiddenFog) {
+          nodesLayer.innerHTML += `
+            <g transform="translate(${rm.x}, ${rm.y})" class="opacity-35">
+              <circle r="21" fill="#0b0f19" stroke="#334155" stroke-width="1.5" stroke-dasharray="3 3" />
+              <text x="0" y="4" text-anchor="middle" fill="#475569" font-size="11" font-weight="bold">?</text>
+            </g>
+          `;
+          return;
+        }
+
+        let fill = '#0f172a';
+        let stroke = '#475569';
+        let textColor = '#cbd5e1';
+        let glowClass = '';
+
+        if (rm.type === 'accept') {
+          fill = '#052e16';
+          stroke = '#10b981';
+          textColor = '#6ee7b7';
+          glowClass = isCurrent ? 'glow-emerald' : '';
+        } else if (rm.type === 'trap') {
+          fill = '#450a0a';
+          stroke = '#ef4444';
+          textColor = '#fca5a5';
+          glowClass = isCurrent ? 'glow-crimson' : '';
+        } else if (isCurrent) {
+          fill = '#083344';
+          stroke = '#06b6d4';
+          textColor = '#ffffff';
+          glowClass = 'glow-cyan';
+        } else if (isVisited) {
+          fill = '#1e293b';
+          stroke = '#38bdf8';
+          textColor = '#e0f2fe';
+        }
+
+        const pulseHalo = isCurrent
+          ? `<circle r="26" fill="none" stroke="${rm.type === 'trap' ? '#ef4444' : rm.type === 'accept' ? '#10b981' : '#06b6d4'}" stroke-width="2" class="pulse-ring" />`
+          : '';
+
+        const doubleRing = rm.type === 'accept'
+          ? `<circle r="17" fill="none" stroke="#10b981" stroke-width="1.5" />`
+          : '';
+
+        const trapRing = rm.type === 'trap'
+          ? `<circle r="25" fill="none" stroke="#ef4444" stroke-width="1" stroke-dasharray="3 2" />`
+          : '';
+
+        nodesLayer.innerHTML += `
+          <g transform="translate(${rm.x}, ${rm.y})" onclick="inspectNode('${rm.id}')" class="cursor-pointer group ${glowClass}">
+            ${pulseHalo}
+            ${trapRing}
+            <circle r="22" fill="${fill}" stroke="${stroke}" stroke-width="${isCurrent ? '2.8' : '2'}" />
+            ${doubleRing}
+            <text x="0" y="4" text-anchor="middle" fill="${textColor}" font-size="11.5" font-weight="bold">
+              ${rm.label}
+            </text>
+            <text x="0" y="36" text-anchor="middle" fill="${isCurrent ? '#f8fafc' : '#94a3b8'}" font-size="9.5" font-weight="${isCurrent ? 'bold' : 'normal'}">
+              ${rm.shortName}
+            </text>
+          </g>
+        `;
+      });
+    }
+
+    function animateArrowPulse(fromId, toId, transition) {
+      const pulseLayer = document.getElementById('pulseLayer');
+      const pathEl = document.getElementById(`edge-${fromId}-${toId}-${transition.symbol}`);
+      if (!pathEl) return;
+
+      const totalLength = pathEl.getTotalLength();
+      const targetRoom = STORY_ROOMS[toId];
+      const pulseColor = targetRoom.type === 'trap' ? '#ef4444' : targetRoom.type === 'accept' ? '#10b981' : '#06b6d4';
+
+      const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      circle.setAttribute('r', '5');
+      circle.setAttribute('fill', pulseColor);
+      circle.setAttribute('filter', `drop-shadow(0 0 8px ${pulseColor})`);
+      pulseLayer.appendChild(circle);
+
+      const duration = 450;
+      const start = performance.now();
+
+      function step(now) {
+        const elapsed = now - start;
+        const progress = Math.min(elapsed / duration, 1);
+        const point = pathEl.getPointAtLength(progress * totalLength);
+        circle.setAttribute('cx', point.x);
+        circle.setAttribute('cy', point.y);
+
+        if (progress < 1) {
+          requestAnimationFrame(step);
+        } else {
+          circle.remove();
+        }
+      }
+      requestAnimationFrame(step);
+    }
+
+    // =========================================================================
+    // 7. CONTROLS (FOG OF WAR, SOUND, ROOM INSPECTOR, GITHUB MODAL)
+    // =========================================================================
+    function toggleFogOfWar() {
+      gameState.fogOfWar = !gameState.fogOfWar;
+      const label = document.getElementById('fogLabel');
+      const icon = document.getElementById('fogIcon');
+      if (gameState.fogOfWar) {
+        label.textContent = 'Hide Unvisited Rooms: ON';
+        icon.textContent = '🔦';
+        showToast('Unvisited rooms hidden until you explore them');
+      } else {
+        label.textContent = 'Show Full Map: ON';
+        icon.textContent = '🗺️';
+        showToast('Full Robarts Floor 14 map revealed!');
+      }
+      synth.playClick(480);
+      renderRoomMap();
+    }
+
+    function toggleAudio() {
+      const isMuted = synth.toggleMute();
+      const label = document.getElementById('audioLabel');
+      const icon = document.getElementById('audioIcon');
+      const btn = document.getElementById('audioToggleBtn');
+
+      if (isMuted) {
+        label.textContent = 'Sound: OFF';
+        icon.textContent = '🔇';
+        btn.classList.remove('border-cyan-500/50', 'text-cyan-300');
+      } else {
+        label.textContent = 'Sound: ON';
+        icon.textContent = '🔊';
+        btn.classList.add('border-cyan-500/50', 'text-cyan-300');
+        showToast('Spooky library audio enabled');
+      }
+    }
+
+    function inspectNode(roomId) {
+      const rm = STORY_ROOMS[roomId];
+      if (!rm) return;
+      const box = document.getElementById('nodeInspector');
+      document.getElementById('inspectorTitle').textContent = `${rm.shortName} (${rm.label})`;
+      document.getElementById('inspectorDesc').textContent =
+        rm.type === 'accept'
+          ? 'Exit Door! Reaching this room wins the game and gets you safely outside.'
+          : rm.type === 'trap'
+          ? 'Dead-End Trap! Once inside, every choice loops back into this room.'
+          : 'Library room with two possible exits (Choice A or Choice B).';
+
+      document.getElementById('inspectorTransitions').innerHTML = rm.transitions
+        .map(t => `<div>Choice <span class="text-amber-300 font-bold">${t.symbol}</span> → <span class="text-slate-200 font-bold">${STORY_ROOMS[t.target].shortName}</span></div>`)
+        .join('');
+
+      box.classList.remove('hidden');
+      synth.playClick(560);
+    }
+
+    function closeInspector() {
+      document.getElementById('nodeInspector').classList.add('hidden');
+    }
+
+    function openDeployModal() {
+      document.getElementById('deployModal').classList.remove('hidden');
+      synth.playClick(500);
+    }
+
+    function closeDeployModal() {
+      document.getElementById('deployModal').classList.add('hidden');
+    }
+
+    function copyGitSnippet() {
+      const text = document.getElementById('gitSnippet').innerText;
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+        const btn = document.getElementById('copyBtn');
+        btn.textContent = 'Copied!';
+        setTimeout(() => (btn.textContent = 'Copy'), 2000);
+        showToast('Git commands copied!');
+      } catch (err) {
+        showToast('Select text manually to copy');
+      }
+      document.body.removeChild(textarea);
+    }
+
+    let toastTimeout = null;
+    function showToast(msg) {
+      const box = document.getElementById('toastBox');
+      box.textContent = msg;
+      box.classList.remove('hidden');
+      clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => {
+        box.classList.add('hidden');
+      }, 2600);
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      renderAll();
+    });
+  </script>
+</body>
+</html>
